@@ -1,0 +1,114 @@
+name: release
+# Every push to main: CI, then a release if a commit since the last tag changes the binary
+# (cliff.toml: fix/perf/refactor patch, feat minor, ! major; docs/chore/test/ci none).
+on:
+  push:
+    branches: [main]
+
+# One release at a time: two pushes must not compute and publish the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+
+  version:
+    needs: ci
+    runs-on: ubuntu-24.04
+    outputs:
+      next: ${{ steps.bump.outputs.next }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # git-cliff reads every commit since the last tag
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - id: bump
+        run: |
+          # --inputs-from: git-cliff from the nixpkgs pinned in flake.lock, not the registry's latest
+          next=$(nix run --inputs-from . nixpkgs#git-cliff -- --bumped-version)
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          # With only skipped commits since the last tag, git-cliff returns that tag again
+          if [ "$next" != "$last" ]; then
+            echo "next=$next" >> "$GITHUB_OUTPUT"
+          fi
+
+  image:
+    needs: version
+    if: needs.version.outputs.next != ''
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, system: x86_64-linux }
+          - { arch: arm64, runner: ubuntu-24.04-arm, system: aarch64-linux }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.next }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # Writes ~/.docker/config.json, which skopeo (behind copyTo) reads: the token never lands in argv
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Native runner per arch: no emulation, and the nix build is the same one CI checked
+      - run: nix run ".#packages.${{ matrix.system }}.image.copyTo" -- "docker://$IMAGE:$VERSION-${{ matrix.arch }}"
+
+  publish:
+    needs: [version, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # tag and GitHub Release
+      packages: write # manifest list, signature and attestation in the registry
+      id-token: write # OIDC token for keyless signing and the attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.next }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: manifest
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # Keyless: the certificate ties the signature to this repo, workflow and commit; no key to leak.
+      # Signed by digest: a tag can be moved later, the digest can't.
+      - run: cosign sign --yes "$IMAGE@$DIGEST"
+        env:
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+      # Last, so a failed build or push leaves no tag behind and the next push retries the same version
+      - run: |
+          nix run --inputs-from . nixpkgs#git-cliff -- --tag "$VERSION" --unreleased --strip all > notes.md
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

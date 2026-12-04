@@ -1,0 +1,14 @@
+/target
+/data
+/result
+
+# *.dot
+.*
+!.gitignore
+!.envrc
+!.githooks
+!.github
+
+# Temporary noted and todos
+/*.md
+!README.md
