@@ -29,7 +29,7 @@ How to run artifluxync as a sidecar next to an app in Kubernetes, with only the 
 
 2. **Grant `get` on those names only**: a `ServiceAccount` with `automountServiceAccountToken: false`, a `Role` with `verbs: ["get"]` on `gitrepositories` in `source.toolkit.fluxcd.io` with `resourceNames` listing each source, and a `RoleBinding`. Don't add `list` or `watch`: Kubernetes can't limit them to `resourceNames`.
 
-3. **Write the config** into a ConfigMap (see [Configuration](configuration.md)) and mount it read-only.
+3. **Write the config** into a ConfigMap (see [Configuration](configuration.md)) and mount it read-only. With kustomize, don't give a `configMapGenerator` the same name as a `GitRepository`: kustomize rewrites matching `resourceNames` in Roles to the generated ConfigMap's hashed name, and the sidecar gets a 403.
 
 4. **Add the container** to the app's pod, with the image pinned by tag and digest:
 

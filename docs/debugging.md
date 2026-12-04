@@ -20,7 +20,7 @@ kubectl -n <namespace> logs deploy/<app> -c artifluxync
 Logged as `<namespace>/<name>: sync failed: <cause>`.
 
 - **`<root>/<dest> is not a symlink: remove it once by hand`**: a real folder sits where the link goes, usually left by an older sync. Remove it (see [Deployment](deployment.md#replacing-an-older-sync)).
-- **`getting the GitRepository` with a 403**: the `Role` doesn't list this name in `resourceNames`, or the `RoleBinding` points at another service account.
+- **`getting the GitRepository` with a 403**: the `Role` doesn't list this name in `resourceNames`, or the `RoleBinding` points at another service account. Check the applied Role with `kubectl get role <name> -o yaml`: kustomize rewrites a name that matches a `configMapGenerator` to the ConfigMap's hashed name.
 - **`getting the GitRepository` with a 404**: wrong `namespace` or `gitrepository` in the config, or the object doesn't exist yet.
 - **`getting the GitRepository` with a connection error or timeout**: egress to the API server is blocked.
 - **`no artifact yet`**: source-controller hasn't produced a first artifact. Check `flux get sources git -n <namespace>`.
